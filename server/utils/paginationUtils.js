@@ -55,17 +55,16 @@ function parsePagination(query, options = {}) {
   const limit = parseNumber(query.limit || query.take);
 
   if (offset !== null && limit !== null) {
-    // Convert offset/limit to page/pageSize
-    pagination.page = Math.floor(offset / limit) + 1;
-    pagination.pageSize = limit;
-  } else {
-    pagination.page = page;
-    pagination.pageSize = pageSize;
+    // Keep the exact offset as `start`; `page` is only for the response metadata.
+    pagination.pageSize = Math.min(maxPageSize, Math.max(minPageSize, limit));
+    pagination.start = Math.max(0, Math.floor(offset));
+    pagination.page = Math.floor(pagination.start / pagination.pageSize) + 1;
+    return pagination;
   }
 
-  // Validate and sanitize
-  pagination.page = Math.max(1, pagination.page);
-  pagination.pageSize = Math.min(maxPageSize, Math.max(minPageSize, pagination.pageSize));
+  pagination.page = Math.max(1, page);
+  pagination.pageSize = Math.min(maxPageSize, Math.max(minPageSize, pageSize));
+  pagination.start = (pagination.page - 1) * pagination.pageSize;
 
   return pagination;
 }

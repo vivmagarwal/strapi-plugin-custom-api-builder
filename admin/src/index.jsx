@@ -11,27 +11,23 @@ const prefixPluginTranslations = (trad, pluginId) => {
 import pluginPkg from '../../package.json';
 import pluginId from './pluginId';
 import Initializer from './components/Initializer';
-import PluginIcon from './components/PluginIcon/index.jsx';
+import { Code } from '@strapi/icons';
+import { PERMISSIONS } from './permissions';
 
 const name = pluginPkg.strapi.name;
+const displayName = pluginPkg.strapi.displayName;
 
 export default {
   register(app) {
     app.addMenuLink({
       to: `plugins/${pluginId}`,
-      icon: PluginIcon,
+      icon: Code,
       intlLabel: {
         id: `${pluginId}.plugin.name`,
-        defaultMessage: name,
+        defaultMessage: displayName,
       },
       Component: () => import('./pages/App/index.jsx'),
-      permissions: [
-        // Uncomment to set the permissions of the plugin here
-        // {
-        //   action: '', // the action name should be plugin::plugin-name.actionType
-        //   subject: null,
-        // },
-      ],
+      permissions: PERMISSIONS.read,
     });
     app.registerPlugin({
       id: pluginId,

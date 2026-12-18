@@ -136,6 +136,8 @@ mcp__playwright__browser_snapshot() // Verify UI state
 ```
 
 **Testing Checklist:**
+- [ ] `npm test` passes (unit tests for the security rules, routes, filters and field selection)
+- [ ] Anonymous requests to every builder route (`/custom-api/find`, `/create`, ...) get 401
 - [ ] Plugin loads in admin navigation
 - [ ] No console errors on page load
 - [ ] All dependencies resolve correctly
@@ -175,12 +177,9 @@ mcp__playwright__browser_snapshot() // Verify UI state
   "peerDependencies": {
     "@strapi/strapi": "^5.0.0"
   },
-  "dependencies": {
-    "lodash": "^4.17.21"
-  },
-  "userMustInstall": [
-    "lodash",
-    "@strapi/design-system@2.0.0-rc.29", 
+  "dependencies": {},
+  "userMayNeedToInstall": [
+    "@strapi/design-system",
     "@strapi/icons"
   ]
 }

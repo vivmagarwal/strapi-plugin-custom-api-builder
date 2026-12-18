@@ -1,43 +1,34 @@
 "use strict";
 
-// retrieve a local service
-const getService = (name) => {
-  return strapi.plugin("content-manager").service(name);
-};
+const UID = "plugin::custom-api.custom-api";
 
 module.exports = ({ strapi }) => ({
+  async find(query = {}) {
+    return strapi.documents(UID).findMany({ sort: { createdAt: "desc" }, ...query });
+  },
+
+  async findById(documentId) {
+    return strapi.documents(UID).findOne({ documentId });
+  },
+
+  async findBySlug(slug) {
+    return strapi.documents(UID).findFirst({ filters: { slug } });
+  },
+
+  async isSlugTaken(slug, excludeDocumentId) {
+    const existing = await strapi.documents(UID).findMany({ filters: { slug }, fields: ["documentId"] });
+    return existing.some((item) => item.documentId !== excludeDocumentId);
+  },
+
   async create(data) {
-    return await strapi.documents("plugin::custom-api.custom-api").create(data);
+    return strapi.documents(UID).create({ data });
   },
 
-  async find(query) {
-    return await strapi.documents("plugin::custom-api.custom-api").findMany(query);
+  async update(documentId, data) {
+    return strapi.documents(UID).update({ documentId, data });
   },
 
-  async findById(id, query) {
-    return await strapi.documents("plugin::custom-api.custom-api").findOne({
-      documentId: id,
-      ...query
-    });
-  },
-
-  async findContentTypeBySlug(slug, query) {
-    return await strapi.documents("plugin::custom-api.custom-api").findMany({
-      filters: { slug: slug },
-      ...query
-    });
-  },
-
-  async update(id, data) {
-    return await strapi.documents("plugin::custom-api.custom-api").update({
-      documentId: id,
-      data
-    });
-  },
-
-  async delete(id) {
-    return await strapi.documents("plugin::custom-api.custom-api").delete({
-      documentId: id,
-    });
+  async delete(documentId) {
+    return strapi.documents(UID).delete({ documentId });
   },
 });

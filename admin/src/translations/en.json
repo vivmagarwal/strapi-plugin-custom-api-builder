@@ -1,5 +1,5 @@
 {
-  "plugin.description.long": "Design your custom API's (or custom reports / or custom views) directly from the Strapi CMS admin panel. Simply select the fields you need to show, enter a valid slug and let the plugin magically create the routes, controllers & services for you. Very easy to create & even easier to maintain.",
-  "plugin.description.short": "Design your custom API's directly from the Strapi CMS admin panel.",
-  "plugin.name": "Custom API"
+  "plugin.description.long": "Build read-only public API endpoints from your content types in the admin panel. Pick a collection type, tick the fields and relations to include, and get an endpoint with filtering, sorting and pagination.",
+  "plugin.description.short": "Build read-only public API endpoints from your content types.",
+  "plugin.name": "Custom API Builder"
 }
