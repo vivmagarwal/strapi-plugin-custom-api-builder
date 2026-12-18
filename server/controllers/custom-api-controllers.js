@@ -1,448 +1,204 @@
 "use strict";
 
-const { has, assoc, mapValues, prop, cloneDeepWith } = require("../../utils/helpers.js");
-const { getConfigObject, getTrimmedStructure } = require("../utils");
-const { parseFilters, validateFilters, buildFilterDocumentation } = require("../utils/filterUtils");
-const { parseSort, validateSort, buildSortDocumentation } = require("../utils/sortUtils");
-const { parsePagination, validatePagination, calculatePaginationMeta, buildPaginationDocumentation } = require("../utils/paginationUtils");
+const {
+  describeContentTypes,
+  resolveDefinition,
+  toQuery,
+  filterableFields,
+  countSelected,
+  validateSlugFormat,
+  validateInput,
+} = require("../utils/definition");
+const { parseFilters, findInvalidFilterValues, buildFilterDocumentation } = require("../utils/filterUtils");
+const { parseSort, buildSortDocumentation } = require("../utils/sortUtils");
+const {
+  parsePagination,
+  calculatePaginationMeta,
+  buildPaginationDocumentation,
+} = require("../utils/paginationUtils");
 
-const hasEditMainField = has("edit.mainField");
-const getEditMainField = prop("edit.mainField");
-const assocListMainField = assoc("list.mainField");
+const PAGINATION = { defaultPageSize: 25, maxPageSize: 100, minPageSize: 1 };
 
-const assocMainField = (metadata) =>
-  hasEditMainField(metadata)
-    ? assocListMainField(getEditMainField(metadata), metadata)
-    : metadata;
+// Errors Strapi throws for query values of the wrong type: the caller's mistake, not the server's.
+const BAD_INPUT_ERRORS = new Set([
+  "ValidationError", "InvalidDateFormat", "InvalidDatetimeFormat", "InvalidTimeFormat", "InvalidBooleanFormat",
+]);
+const PREVIEW_PAGE_SIZE = 3;
 
-// retrieve a local service
-const getService = (name) => {
-  return strapi.plugin("content-manager").service(name);
-};
+const service = () => strapi.plugin("custom-api").service("customApiServices");
 
-// @todo: refactoring - move all complex logic to services
+const getBody = (ctx) => (ctx.request.body && ctx.request.body.data) || ctx.request.body;
+
+// Runs a resolved definition through the Document Service and Strapi's content API
+// output sanitizer, which removes private and password fields at every level.
+async function runQuery(resolved, { filters, sort, start, limit }) {
+  const model = strapi.getModel(resolved.uid);
+  const documents = strapi.documents(resolved.uid);
+  // Never serve drafts. Always ask for "published", even when the main type has no Draft & Publish:
+  // without it Strapi defaults to "draft", and that applies to every populated relation too.
+  // Strapi's own REST API does the same. The Document Service pages with start/limit.
+  const [entries, total] = await Promise.all([
+    documents.findMany({ ...toQuery(resolved.table), filters, sort, start, limit, status: "published" }),
+    documents.count({ filters, status: "published" }),
+  ]);
+  const data = await strapi.contentAPI.sanitize.output(entries, model);
+  return { data, total };
+}
+
+// Adds a list of problems to each definition so the admin panel can flag the ones that need attention.
+function withIssues(definition) {
+  const resolved = resolveDefinition(strapi, definition);
+  const issues = resolved.error ? [resolved.error] : [...resolved.issues];
+  // Slugs saved by older versions may now collide with a builder route (for example "find").
+  const slugError = validateSlugFormat(definition.slug);
+  if (slugError) issues.push(slugError);
+  return {
+    ...definition,
+    fieldCount: resolved.table ? countSelected(resolved.table) : 0,
+    issues,
+  };
+}
+
+async function checkSlugAvailable(slug, excludeDocumentId) {
+  return !(await service().isSlugTaken(slug, excludeDocumentId));
+}
+
 module.exports = {
+  // ---- Admin panel: needs an admin session and a Custom API permission (see routes) ----
+
   async find(ctx) {
-    try {
-      return await strapi
-        .plugin("custom-api")
-        .service("customApiServices")
-        .find(ctx.query);
-    } catch (error) {
-      ctx.throw(500, error);
-    }
+    const definitions = await service().find();
+    ctx.body = definitions.map(withIssues);
   },
 
   async findById(ctx) {
-    const { id } = ctx.params;
-    try {
-      return await strapi
-        .plugin("custom-api")
-        .service("customApiServices")
-        .findById(id, ctx.query);
-    } catch (error) {
-      ctx.throw(500, error);
-    }
+    const definition = await service().findById(ctx.params.id);
+    if (!definition) return ctx.notFound("Custom API not found.");
+    ctx.body = withIssues(definition);
   },
 
-  async findCustomApiStructureBySlug(ctx) {
-    const { slug } = ctx.params;
-
-    if (!slug) ctx.throw(500, new Error("Slug Not found"));
-
-    try {
-      return await strapi
-        .plugin("custom-api")
-        .service("customApiServices")
-        .findContentTypeBySlug(slug, ctx.query);
-    } catch (error) {
-      ctx.throw(500, error);
-    }
-  },
-
-
-  async findCustomAPIDataBySlug(ctx) {
-    const { slug } = ctx.params;
-
-    if (!slug) {
-      ctx.throw(400, "Slug is required");
-      return;
-    }
-
-    try {
-      const structure = await strapi
-        .plugin("custom-api")
-        .service("customApiServices")
-        .findContentTypeBySlug(slug);
-
-      console.log(`[findCustomAPIDataBySlug] Structure for slug ${slug}:`, JSON.stringify(structure, null, 2));
-
-      if (!structure || !structure.length) {
-        ctx.throw(404, "Structure not found for the given slug");
-        return;
-      }
-
-      const trimmedStructure = getTrimmedStructure(structure);
-      const config = getConfigObject(trimmedStructure);
-
-      // Extract available fields for filtering validation
-      const selectedContentType = structure[0].selectedContentType;
-      const availableFields = trimmedStructure[0]?.structure?.fields || [];
-
-      // Parse filters from query parameters
-      const parsedFilters = parseFilters(ctx.query, availableFields);
-
-      // Validate filters against available fields
-      const filterValidation = validateFilters(parsedFilters, availableFields);
-      if (!filterValidation.isValid) {
-        console.warn(`[findCustomAPIDataBySlug] Filter validation warnings:`, filterValidation.errors);
-        // Send warnings as response header but continue execution
-        ctx.set('X-Filter-Warnings', JSON.stringify(filterValidation.errors));
-      }
-
-      // Add filters to query configuration
-      if (Object.keys(parsedFilters).length > 0) {
-        config.filters = parsedFilters;
-        console.log(`[findCustomAPIDataBySlug] Applied filters:`, JSON.stringify(parsedFilters, null, 2));
-      }
-
-      // Parse sort from query parameters
-      const parsedSort = parseSort(ctx.query, availableFields);
-
-      // Validate sort against available fields
-      const sortValidation = validateSort(parsedSort, availableFields);
-      if (!sortValidation.isValid) {
-        console.warn(`[findCustomAPIDataBySlug] Sort validation errors:`, sortValidation.errors);
-        ctx.set('X-Sort-Errors', JSON.stringify(sortValidation.errors));
-      }
-      
-      if (sortValidation.warnings.length > 0) {
-        console.warn(`[findCustomAPIDataBySlug] Sort validation warnings:`, sortValidation.warnings);
-        ctx.set('X-Sort-Warnings', JSON.stringify(sortValidation.warnings));
-      }
-
-      // Add sort to query configuration
-      if (Array.isArray(parsedSort) && parsedSort.length > 0 && sortValidation.isValid) {
-        config.sort = parsedSort;
-        console.log(`[findCustomAPIDataBySlug] Applied sort:`, JSON.stringify(parsedSort, null, 2));
-      }
-
-      // Parse pagination from query parameters
-      const paginationOptions = {
-        defaultPageSize: 25,
-        maxPageSize: 100,
-        minPageSize: 1,
-        allowUnpaginated: false
-      };
-      const parsedPagination = parsePagination(ctx.query, paginationOptions);
-
-      // Validate pagination
-      const paginationValidation = validatePagination(parsedPagination, paginationOptions);
-      if (!paginationValidation.isValid) {
-        console.warn(`[findCustomAPIDataBySlug] Pagination validation errors:`, paginationValidation.errors);
-        ctx.set('X-Pagination-Errors', JSON.stringify(paginationValidation.errors));
-      }
-      
-      if (paginationValidation.warnings.length > 0) {
-        console.warn(`[findCustomAPIDataBySlug] Pagination validation warnings:`, paginationValidation.warnings);
-        ctx.set('X-Pagination-Warnings', JSON.stringify(paginationValidation.warnings));
-      }
-
-      // Add pagination to query configuration
-      if (paginationValidation.isValid) {
-        config.pagination = parsedPagination;
-        console.log(`[findCustomAPIDataBySlug] Applied pagination:`, JSON.stringify(parsedPagination, null, 2));
-      } else {
-        // Use default pagination if validation failed
-        config.pagination = { page: 1, pageSize: 25 };
-      }
-
-      console.log(`[findCustomAPIDataBySlug] Final query config:`, JSON.stringify(config, null, 2));
-
-      // Fetch paginated results with total count
-      const [entries, count] = await Promise.all([
-        strapi.documents(selectedContentType.uid).findMany(config),
-        strapi.documents(selectedContentType.uid).count({ filters: config.filters })
-      ]);
-
-      // Calculate pagination metadata
-      const paginationMeta = calculatePaginationMeta(config.pagination, count);
-
-      console.log(`[findCustomAPIDataBySlug] Fetched ${entries?.length || 0} of ${count} total entries`);
-      
-      // Send response with data and metadata
-      ctx.send({
-        data: entries,
-        meta: paginationMeta
-      });
-    } catch (error) {
-      console.error(`[findCustomAPIDataBySlug] Error fetching data for slug ${slug}:`, error);
-      ctx.throw(500, `Failed to fetch data for slug ${slug}: ${error.message}`);
-    }
+  async findContentTypes(ctx) {
+    ctx.body = describeContentTypes(strapi);
   },
 
   async validateSlug(ctx) {
+    const { slug } = ctx.params;
+    const formatError = validateSlugFormat(slug);
+    const isUnique = formatError ? true : await checkSlugAvailable(slug, ctx.query.excludeId);
+    ctx.body = {
+      slug,
+      isValid: !formatError,
+      isUnique,
+      error: formatError || (isUnique ? null : "Another custom API already uses this slug."),
+    };
+  },
+
+  async preview(ctx) {
+    // A preview reads real data, so it needs the right to create or change a custom API.
+    const ability = ctx.state.userAbility;
+    if (!ability.can("plugin::custom-api.create") && !ability.can("plugin::custom-api.update")) {
+      return ctx.forbidden();
+    }
+    const body = getBody(ctx) || {};
+    // Name and slug do not affect the data, so fixed values keep their rules out of the preview.
+    const { errors, data } = validateInput(strapi, { ...body, name: "Preview", slug: "preview-only" });
+    if (errors.length > 0) return ctx.badRequest("The custom API is not valid.", { errors });
+
+    const resolved = resolveDefinition(strapi, data);
+    const { data: entries, total } = await runQuery(resolved, { start: 0, limit: PREVIEW_PAGE_SIZE });
+    ctx.body = { data: entries, meta: { total, shown: entries.length } };
+  },
+
+  async create(ctx) {
+    const { errors, data } = validateInput(strapi, getBody(ctx));
+    if (errors.length > 0) return ctx.badRequest("The custom API is not valid.", { errors });
+    if (!(await checkSlugAvailable(data.slug))) {
+      return ctx.badRequest("Another custom API already uses this slug.", { errors: ["Slug is taken."] });
+    }
+    ctx.body = withIssues(await service().create(data));
+  },
+
+  async update(ctx) {
+    const { id } = ctx.params;
+    const existing = await service().findById(id);
+    if (!existing) return ctx.notFound("Custom API not found.");
+
+    const { errors, data } = validateInput(strapi, getBody(ctx));
+    if (errors.length > 0) return ctx.badRequest("The custom API is not valid.", { errors });
+    if (!(await checkSlugAvailable(data.slug, id))) {
+      return ctx.badRequest("Another custom API already uses this slug.", { errors: ["Slug is taken."] });
+    }
+    ctx.body = withIssues(await service().update(id, data));
+  },
+
+  async delete(ctx) {
+    const { id } = ctx.params;
+    const existing = await service().findById(id);
+    if (!existing) return ctx.notFound("Custom API not found.");
+    await service().delete(id);
+    ctx.body = { documentId: id };
+  },
+
+  // ---- Public: the custom APIs themselves (read-only) ----
+
+  async findCustomAPIDataBySlug(ctx) {
+    const { slug } = ctx.params;
+    const resolved = await resolvePublic(slug);
+    if (!resolved) return ctx.notFound("Custom API not found.");
+
+    const fields = filterableFields(strapi, resolved.uid, resolved.table);
+    const filters = parseFilters(ctx.query, fields);
+    const filterErrors = findInvalidFilterValues(filters, fields);
+    if (filterErrors.length > 0) return ctx.badRequest("Invalid filter value.", { errors: filterErrors });
+    const sort = parseSort(ctx.query, fields);
+    const { page, pageSize, start } = parsePagination(ctx.query, PAGINATION);
+
     try {
-      const { slug } = ctx.params;
-      const { excludeId } = ctx.query;
-
-      if (!slug) {
-        ctx.throw(400, 'Slug parameter is required');
-      }
-
-      // Find existing APIs with this slug
-      const existingAPIs = await strapi
-        .plugin("custom-api")
-        .service("customApiServices")
-        .find({
-          filters: { slug: slug },
-        });
-
-      // Filter out the current API if editing (excludeId provided)
-      // excludeId may be documentId (UUID string) or numeric id
-      const conflictingAPIs = excludeId
-        ? existingAPIs.filter(api => api.documentId !== excludeId && api.id !== parseInt(excludeId))
-        : existingAPIs;
-
-      const isUnique = conflictingAPIs.length === 0;
-
-      ctx.send({
-        isUnique,
-        slug,
-        conflictingAPIs: conflictingAPIs.map(api => ({
-          id: api.id,
-          name: api.name,
-          slug: api.slug
-        }))
+      const { data, total } = await runQuery(resolved, {
+        filters,
+        sort: Array.isArray(sort) && sort.length > 0 ? sort : undefined,
+        start,
+        limit: pageSize,
       });
+      ctx.body = { data, meta: calculatePaginationMeta({ page, pageSize }, total) };
     } catch (error) {
-      console.error(`[validateSlug] Error validating slug:`, error);
-      ctx.throw(500, `Failed to validate slug: ${error.message}`);
+      // A filter value of the wrong type (for example ?price[$gt]=abc) is the caller's mistake.
+      if (error && BAD_INPUT_ERRORS.has(error.name)) {
+        return ctx.badRequest(`Invalid query: ${error.message}`);
+      }
+      strapi.log.error(`[custom-api] Failed to serve "${slug}": ${error.message}`);
+      ctx.throw(500, "Failed to fetch data.");
     }
   },
 
   async getFilterDocumentation(ctx) {
     const { slug } = ctx.params;
+    const resolved = await resolvePublic(slug);
+    if (!resolved) return ctx.notFound("Custom API not found.");
 
-    if (!slug) {
-      ctx.throw(400, "Slug is required");
-      return;
-    }
-
-    try {
-      const structure = await strapi
-        .plugin("custom-api")
-        .service("customApiServices")
-        .findContentTypeBySlug(slug);
-
-      if (!structure || !structure.length) {
-        ctx.throw(404, "Structure not found for the given slug");
-        return;
-      }
-
-      const trimmedStructure = getTrimmedStructure(structure);
-      const availableFields = trimmedStructure[0]?.structure?.fields || [];
-
-      // Build comprehensive filter, sort, and pagination documentation
-      const filterDocs = buildFilterDocumentation(availableFields);
-      const sortDocs = buildSortDocumentation(availableFields);
-      const paginationDocs = buildPaginationDocumentation({
-        defaultPageSize: 25,
-        maxPageSize: 100,
-        minPageSize: 1
-      });
-
-      ctx.send({
-        slug,
-        apiEndpoint: `/custom-api/${slug}`,
-        filterDocumentation: filterDocs,
-        sortDocumentation: sortDocs,
-        paginationDocumentation: paginationDocs
-      });
-    } catch (error) {
-      console.error(`[getFilterDocumentation] Error getting filter docs for slug ${slug}:`, error);
-      ctx.throw(500, `Failed to get filter documentation for slug ${slug}: ${error.message}`);
-    }
-  },
-
-  async create(ctx) {
-    try {
-      ctx.body = await strapi
-        .plugin("custom-api")
-        .service("customApiServices")
-        .create(ctx.request.body);
-    } catch (error) {
-      ctx.throw(500, error);
-    }
-  },
-
-  async update(ctx) {
-    try {
-      ctx.body = await strapi
-        .plugin("custom-api")
-        .service("customApiServices")
-        .update(ctx.params.id, ctx.request.body);
-    } catch (error) {
-      ctx.throw(500, error);
-    }
-  },
-
-  async delete(ctx) {
-    const { id } = ctx.params;
-    try {
-      ctx.body = await strapi
-        .plugin("custom-api")
-        .service("customApiServices")
-        .delete(id);
-    } catch (error) {
-      ctx.throw(500, error);
-    }
-  },
-
-  async findContentTypes(ctx) {
-    // const { kind } = ctx.query;
-
-    const contentTypes =
-      getService("content-types").findContentTypesByKind("collectionType");
-    const { toDto } = getService("data-mapper");
-    const contentTypesMappedToDto = contentTypes.map(toDto);
-    const filteredContentTypes = contentTypesMappedToDto.filter(
-      (item) =>
-        item.isDisplayed && item.apiID !== "user" && item.apiID !== "custom-api"
-    );
-
-    return filteredContentTypes;
-  },
-
-  async findContentTypesSettings(ctx) {
-    const { findAllContentTypes, findConfiguration } =
-      getService("content-types");
-
-    const contentTypes = await findAllContentTypes();
-    const configurations = await Promise.all(
-      contentTypes.map(async (contentType) => {
-        const { uid, settings } = await findConfiguration(contentType);
-        return { uid, settings };
-      })
-    );
-
-    return configurations;
-  },
-
-  async findContentTypeConfiguration(ctx) {
-    const { uid } = ctx.params;
-
-    const contentTypeService = getService("content-types");
-
-    const contentType = await contentTypeService.findContentType(uid);
-
-    if (!contentType) {
-      return ctx.notFound("contentType.notFound");
-    }
-
-    const configuration = await contentTypeService.findConfiguration(
-      contentType
-    );
-
-    const confWithUpdatedMetadata = {
-      ...configuration,
-      metadatas: mapValues(assocMainField, configuration.metadatas),
+    const fields = filterableFields(strapi, resolved.uid, resolved.table);
+    ctx.body = {
+      slug,
+      apiEndpoint: `/custom-api/${slug}`,
+      filterDocumentation: buildFilterDocumentation(fields),
+      sortDocumentation: buildSortDocumentation(fields),
+      paginationDocumentation: buildPaginationDocumentation(PAGINATION),
     };
-
-    const components = await contentTypeService.findComponentsConfigurations(
-      contentType
-    );
-
-    return {
-      data: {
-        contentType: confWithUpdatedMetadata,
-        components,
-      },
-    };
-  },
-
-  // /custom-api/test-em-out-do-not-use
-  // for testing purpose at the time of development only.
-  async testEmOutDoNotUse(ctx) {
-    let configAllAuthors = {
-      fields: ["id", "AuthorName", "createdAt"],
-      populate: {
-        books: {
-          fields: ["id", "BookName", "createdAt"],
-        },
-      },
-    };
-
-    let configAuthorsWithImage = {
-      fields: ["id", "AuthorName"],
-      populate: {
-        AuthorImage: {},
-      },
-    };
-
-    let configWithDynamicZones = {
-        fields: ['id', 'book_name', 'createdAt', 'updatedAt'],
-        populate: {
-          book_image: {},
-          authors: {
-            fields: ['id', 'author_name', 'createdAt', 'updatedAt'],
-          },
-          Component_1: {
-            populate: {
-              another_media: {},
-            },
-          },
-          dynamic_zone_1: {
-            populate: {
-              component_1: {
-                fields: ['id', 'component_1', 'another_media'],
-              },
-            },
-          },
-        },
-      };
-
-let config = {
-  "fields": [],
-  "populate": {
-    "authors": {
-      "fields": [
-        "id",
-        "author_name",
-        "createdAt"
-      ]
-    },
-    "book_image": {}
-  }
-}
-
-    try {
-      // fetching data
-      // const entries = await strapi.entityService.findMany(
-      //   "api::author.author",
-      //   {
-      //     fields: ["id", "AuthorName"],
-      //     populate: {
-      //       hobbies: {
-      //         fields: ["HobbyName"],
-      //       },
-      //       books: {
-      //         fields: ["BookName"],
-      //         populate: {
-      //           book_categories: {
-      //             fields: ["BookCategoryName"],
-      //           },
-      //         },
-      //       },
-      //     },
-      //   }
-      // );
-
-      const entries = await strapi.documents('api::book.book').findMany(config);
-
-      return entries;
-    } catch (err) {
-      return err;
-    }
   },
 };
+
+// Loads a definition for public use. Returns null when it does not exist or must not be served.
+async function resolvePublic(slug) {
+  const definition = await service().findBySlug(slug);
+  if (!definition) return null;
+
+  const resolved = resolveDefinition(strapi, definition);
+  if (resolved.error) {
+    strapi.log.warn(`[custom-api] Refused to serve "${slug}": ${resolved.error}`);
+    return null;
+  }
+  if (resolved.issues.length > 0) {
+    strapi.log.debug(`[custom-api] "${slug}" skipped parts of its definition: ${resolved.issues.join(" ")}`);
+  }
+  return resolved;
+}

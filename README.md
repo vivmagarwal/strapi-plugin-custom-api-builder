@@ -22,6 +22,7 @@ No more manually writing controllers, routes, or query builders. Focus on what d
 ## 📖 Table of Contents
 
 - [Features](#-features)
+- [Security and permissions](#-security-and-permissions)
 - [Installation](#-installation)
 - [Quick Start Guide](#-quick-start-guide)
 - [Step-by-Step Tutorial](#-step-by-step-tutorial)
@@ -52,9 +53,53 @@ No more manually writing controllers, routes, or query builders. Focus on what d
 - 📈 **Scalable** - Handles large datasets with intelligent pagination
 - 🔧 **Maintainable** - Changes to content types are handled gracefully
 
+## 🔐 Security and permissions
+
+**Who can build custom APIs.** Only logged-in admin panel users. The plugin adds four
+permissions under **Settings → Administration panel → Roles → Plugins → Custom API Builder**:
+*Read*, *Create*, *Update* and *Delete*. Super Admins have them all. Other roles have none
+until you grant them. Every builder route (`/custom-api/find`, `/create`, `/update/:id`,
+`/delete/:id`, `/content-types`, `/validate-slug/:slug`, `/preview`) needs an admin session
+and the matching permission.
+
+**What is public.** Only the custom APIs themselves: `GET /custom-api/<slug>` and
+`GET /custom-api/<slug>/filters`. They are read-only.
+
+**What a custom API never returns:**
+
+- Content types other than collection types made in your project (`api::…`). Admin users,
+  API tokens, Users & Permissions users and roles, and other plugins' data cannot be exposed.
+- Private fields (`"private": true`, the content type's `privateAttributes` option, or the global
+  `api.responses.privateAttributes` setting) and password fields, at any depth. Responses also
+  go through Strapi's own content API output sanitizer.
+- Draft content. For content types with Draft & Publish, only published entries are returned.
+
+Filters and sorting only work on the selected fields of the main content type.
+
+### Upgrading from 2.2.0 or earlier
+
+Versions up to 2.2.0 let anyone, without logging in, create, change or delete custom API
+definitions and read any content type through them (reported by Livio Victoriano). After you
+upgrade:
+
+1. Open **Custom API Builder** in the admin panel. Definitions that point at content that may
+   not be exposed are marked **Needs attention** and are no longer served.
+2. Delete any custom API you did not create. Open every other custom API and check its content
+   type and selected fields: an attacker could also have changed an existing one.
+3. Check the fields selected on the main content type. Version 2.2.0 did not return them (only
+   `id` and relations came back); now they are served.
+4. If your server was reachable while it ran 2.2.0 or earlier, assume any content type could have
+   been read, including admin users, Users & Permissions users and API tokens. Ask admins and users
+   to change their passwords, regenerate API tokens and transfer tokens, and clear outstanding
+   password-reset, registration and email-confirmation tokens.
+
+The *Create* and *Update* permissions let an admin expose any collection type of the project,
+including ones their role cannot open in the Content Manager. Give them only to people who may
+decide what is public.
+
 ## ⚙️ Versions
 
-- **Strapi v5** - (current) - v2.x
+- **Strapi v5** - (current) - v2.x (tested with Strapi 5.67.0)
 - **Strapi v4** - (legacy) - v1.x
 
 
@@ -136,37 +181,33 @@ The server will start and open your browser to `http://localhost:1337/admin` whe
 
 ### 1. Access the Plugin
 
-After starting Strapi, navigate to your admin panel (typically `http://localhost:1337/admin`). You'll find **"Custom Api Builder"** in the left sidebar menu.
+After starting Strapi, navigate to your admin panel (typically `http://localhost:1337/admin`). You'll find **"Custom API Builder"** in the left sidebar menu.
 
 ### 2. Create Your First Custom API
 
-1. Click on **"Custom Api Builder"** in the sidebar
-2. Click the **"Create new API"** button
+1. Click on **"Custom API Builder"** in the sidebar
+2. Click the **"Create custom API"** button
 3. Fill in the basic information:
    - **Name**: Give your API a descriptive name (e.g., "Product Catalog")
-   - **Slug**: This will be auto-generated (e.g., "product-catalog")
-   - **Content Type**: Select the content type to query
+   - **Slug**: Follows the name as you type (e.g., "product-catalog"); you can change it
+   - **Content type**: Select the collection type to read from
 
 ### 3. Select Fields
 
-Choose which fields to include in your API response:
-- ✅ Check the fields you want to expose
-- 🔍 Use the search bar to find specific fields quickly
-- 🏷️ Filter by field type using the type badges
+All plain fields of the content type start selected. Then:
+- ✅ Untick the fields you don't want, or tick media, components and dynamic zones
+- 🔗 Open a relation (for example `author`) to pick fields from the related content type
+- 🔍 Use the search box to find fields quickly
+- 👀 The **Response preview** shows real (published) data for your current selection
 
-### 4. Configure Features
+Filtering, sorting and pagination are always available; you don't need to switch them on.
 
-Enable the features you need:
-- **Filtering**: Allow clients to filter results
-- **Sorting**: Enable result ordering
-- **Pagination**: Add pagination support
+### 4. Save and Test
 
-### 5. Save and Test
-
-1. Click **"Save"** to create your API
+1. Click **"Create"**
 2. Your endpoint is immediately available at:
    ```
-   GET /api/custom-api/your-slug
+   GET /custom-api/your-slug
    ```
 
 ## 📚 Step-by-Step Tutorial
@@ -206,45 +247,39 @@ Check the following fields:
 
 #### Step 4: Configure Relationships
 
-For the category relationship:
-- Select which category fields to include (e.g., name, slug)
-- The plugin automatically handles the join queries
+Open the **category** relation and tick the category fields to include (e.g., name, slug).
 
-#### Step 5: Enable Features
-
-- ✅ Enable Filtering
-- ✅ Enable Sorting
-- ✅ Enable Pagination
-
-#### Step 6: Save and Use Your API
+#### Step 5: Save and Use Your API
 
 Your API is now available! Here are example queries:
 
 ```bash
 # Get all products
-GET /api/custom-api/product-catalog-api
+GET /custom-api/product-catalog-api
 
 # Filter by price range
-GET /api/custom-api/product-catalog-api?price[$gte]=10&price[$lte]=100
+GET /custom-api/product-catalog-api?price[$gte]=10&price[$lte]=100
 
-# Filter by category and stock
-GET /api/custom-api/product-catalog-api?category.name=Electronics&inStock=true
+# Filter by stock
+GET /custom-api/product-catalog-api?inStock=true
 
 # Sort by price (ascending) and name (descending)
-GET /api/custom-api/product-catalog-api?sort=price,-name
+GET /custom-api/product-catalog-api?sort=price,-name
 
 # Paginate results
-GET /api/custom-api/product-catalog-api?page=2&pageSize=20
+GET /custom-api/product-catalog-api?page=2&pageSize=20
 
 # Combine everything
-GET /api/custom-api/product-catalog-api?featured=true&price[$lte]=50&sort=-createdAt&page=1&pageSize=10
+GET /custom-api/product-catalog-api?featured=true&price[$lte]=50&sort=-createdAt&page=1&pageSize=10
 ```
 
 ## 🔧 API Features
 
 ### Filtering
 
-The plugin supports 16 filter operators:
+Filters work on the selected fields of the main content type (not on relations). Write them as
+`?field[$operator]=value`, or the Strapi way, `?filters[field][$operator]=value`. A plain
+`?field=value` means `$eq`. These operators are supported:
 
 | Operator | Description | Example |
 |----------|-------------|---------|
@@ -258,12 +293,12 @@ The plugin supports 16 filter operators:
 | `$lte` | Less than or equal | `?price[$lte]=100` |
 | `$gt` | Greater than | `?views[$gt]=1000` |
 | `$gte` | Greater than or equal | `?rating[$gte]=4` |
-| `$between` | Between two values | `?price[$between]=10,100` |
 | `$startsWith` | Starts with | `?title[$startsWith]=How` |
 | `$endsWith` | Ends with | `?email[$endsWith]=@gmail.com` |
 | `$null` | Is null | `?deletedAt[$null]=true` |
 | `$notNull` | Is not null | `?publishedAt[$notNull]=true` |
-| `$or` | OR condition | `?$or[0][name]=iPhone&$or[1][name]=Samsung` |
+| `$containsi` | Contains, ignoring case | `?title[$containsi]=Guide` |
+| `$notContainsi` | Doesn't contain, ignoring case | `?title[$notContainsi]=draft` |
 
 ### Sorting
 
@@ -315,7 +350,7 @@ Response includes metadata:
 Each API automatically gets a documentation endpoint:
 
 ```bash
-GET /api/custom-api/your-slug/filters
+GET /custom-api/your-slug/filters
 ```
 
 Returns available filters, operators, and examples specific to your API.
@@ -350,14 +385,11 @@ The plugin intelligently handles relationships:
 ### Complex Filtering Examples
 
 ```bash
-# Products in multiple categories with price range
-?category.slug[$in]=electronics,computers&price[$between]=100,500
+# Price range
+?price[$gte]=100&price[$lte]=500
 
-# Featured products or products with high ratings
-?$or[0][featured]=true&$or[1][rating][$gte]=4.5
-
-# Products without images
-?images[$null]=true
+# One of several values
+?brand[$in]=apple,samsung
 
 # Recent products in stock
 ?inStock=true&createdAt[$gte]=2024-01-01
@@ -367,8 +399,8 @@ The plugin intelligently handles relationships:
 
 ```javascript
 // Using fetch
-const response = await fetch('/api/custom-api/product-catalog-api?' + new URLSearchParams({
-  'category.slug': 'electronics',
+const response = await fetch('/custom-api/product-catalog-api?' + new URLSearchParams({
+  'inStock': 'true',
   'price[$lte]': '500',
   'sort': '-rating',
   'page': '1',
@@ -378,10 +410,10 @@ const response = await fetch('/api/custom-api/product-catalog-api?' + new URLSea
 const { data, meta } = await response.json();
 
 // Using axios
-const { data } = await axios.get('/api/custom-api/product-catalog-api', {
+const { data } = await axios.get('/custom-api/product-catalog-api', {
   params: {
     'featured': true,
-    'price[$between]': '10,100',
+    'price[$gte]': 10,
     'sort': ['price', '-createdAt'],
     'page': 1,
     'pageSize': 20
@@ -413,17 +445,21 @@ npx strapi develop
 
 **Possible causes**:
 - The slug might be incorrect
-- The API might not be published
-- Check the exact endpoint: `/api/custom-api/your-slug`
+- The definition may point at content that may not be exposed (it shows **Needs attention** in the admin panel)
+- Check the exact endpoint: `/custom-api/your-slug`
 
-#### 4. Filters Not Working
+#### 4. API Returns an Empty List
+
+Only published entries are returned. If the content type uses Draft & Publish, publish some entries.
+
+#### 5. Filters Not Working
 
 **Check**:
 - Field names are correct (case-sensitive)
 - Operators are properly formatted (e.g., `[$contains]`)
-- Fields are included in the API configuration
+- Fields are selected in the custom API, on the main content type (not on a relation)
 
-#### 5. Performance Issues with Large Datasets
+#### 6. Performance Issues with Large Datasets
 
 **Optimize by**:
 - Using pagination (`pageSize` parameter)
